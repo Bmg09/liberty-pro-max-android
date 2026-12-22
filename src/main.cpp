@@ -49,6 +49,13 @@
 #include <SDL3/SDL_main.h>
 #define GTAIV_IOS 1
 #endif
+#if defined(__ANDROID__)
+// Android: SDLActivity (android/) loads libmain.so and calls SDL_main (the
+// name SDL_main.h gives main) on a thread of its own.
+#include <unistd.h>
+
+#include <SDL3/SDL_main.h>
+#endif
 
 // integrity.cpp: answers the messages the game sends LaunchGTAIV.exe.
 bool GtaivSendMessage(uint32_t hwnd, uint32_t msg, uint32_t wparam, uint32_t lparam,
@@ -158,7 +165,7 @@ uint16_t SystemLangId(std::string* code) {
 }
 }  // namespace
 
-#if !GTAIV_IOS
+#if defined(__APPLE__) && !GTAIV_IOS
 extern "C" void GtaivSyncSaves(const char* when);  // save_sync_mac.mm
 #endif
 #if defined(__APPLE__) && !TARGET_OS_TV
@@ -239,6 +246,41 @@ int main(int argc, char** argv) {
 #if !TARGET_OS_TV
   GtaivTouchStart();
 #endif
+#elif defined(__ANDROID__)
+  // GTAIV_DATA_DIR (GtaivActivity: the app's external files folder, which
+  // adb can write): the game's files in <data>/game, what the game writes
+  // below <data>/gtaiv, the log in <data>/log.txt (Android drops stderr).
+  // No launcher yet: the port's defaults and the player's commandline.txt.
+  from_launcher = true;
+  if (const char* data = std::getenv("GTAIV_DATA_DIR"); data && *data) {
+    const std::string docs = data;
+    std::freopen((docs + "/log.txt").c_str(), "w", stderr);
+    std::setvbuf(stderr, nullptr, _IOLBF, 0);
+    setenv("XDG_DATA_HOME", docs.c_str(), 0);
+    setenv("HOME", docs.c_str(), 0);
+    game_dir = docs + "/game";
+    chdir(docs.c_str());
+    // Compiled GPU pipelines kept between runs (android/sdl-pipeline-cache.patch):
+    // without it each one compiles on first use, a hitch of 0.1 to 0.5 s.
+    setenv("SDL_GPU_VULKAN_PIPELINE_CACHE_FILE", (docs + "/vk-pipeline-cache.bin").c_str(), 0);
+    // <data>/env.txt: NAME=value lines (# starts a comment), the
+    // environment a shell would give on other platforms. Before the
+    // port's defaults below, so it can override them.
+    if (FILE* f = std::fopen((docs + "/env.txt").c_str(), "r")) {
+      char line[512];
+      while (std::fgets(line, sizeof(line), f)) {
+        std::string s = line;
+        while (!s.empty() && std::strchr("\r\n \t", s.back())) s.pop_back();
+        const size_t eq = s.find('=');
+        if (s.empty() || s[0] == '#' || eq == 0 || eq == std::string::npos) continue;
+        setenv(s.substr(0, eq).c_str(), s.c_str() + eq + 1, 1);
+        std::fprintf(stderr, "gtaiv: env.txt: %s\n", s.c_str());
+      }
+      std::fclose(f);
+    }
+  }
+  setenv("GTAIV_SKIP_INTRO", "1", 0);
+  setenv("GTAIV_FPS_REPORT", "10", 0);
 #endif
   // After the launcher has set GTAIV_ACHIEVEMENTS. enabled() is read when
   // the game writes, so a start without the launcher stays off.
@@ -415,7 +457,7 @@ int main(int argc, char** argv) {
   // the current viewport.
   game.wvp_register = 8;
   game.depth_planes = recomp::gen::GtaivDepthPlanes;
-#if !GTAIV_IOS
+#if defined(__APPLE__) && !GTAIV_IOS
   // Saves to the player's iPad and Apple TV (save_sync_mac.mm).
   game.before_exit = [] {
 #ifdef GTAIV_PGO_GENERATE
@@ -425,7 +467,7 @@ int main(int argc, char** argv) {
     GtaivCloudSavesFlush();
     GtaivSyncSaves("after the game");
   };
-#elif !TARGET_OS_TV
+#elif defined(__APPLE__) && !TARGET_OS_TV
   // The iPad: saves up to iCloud (save_cloud.mm); quitting through the
   // game's own menu never sends the app to the background.
   game.before_exit = [] {

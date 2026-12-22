@@ -18,7 +18,8 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_LINK_DEPENDS_NO_SHARED ON)
 
 # x86recomp: the lifter, x87 model and runtime (vendor/x86recomp, the
-# commit pinned in X86RECOMP, on Awis13/x86recomp's `liberty` branch).
+# commit pinned in X86RECOMP, on the branch it names of Bmg09/x86recomp, this
+# port's fork of Awis13/x86recomp).
 set(X86RECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/vendor/x86recomp"
     CACHE PATH "x86recomp source tree")
 set(DXVK_NATIVE_DIR "" CACHE PATH "dxvk-native install prefix (opt-in d3d9 backend)")
@@ -35,7 +36,22 @@ add_subdirectory("${X86RECOMP_DIR}" x86recomp)
 # recomp_lift from the user's own install; see README.md).
 recomp_add_lifted(gtaiv_lifted "${CMAKE_CURRENT_SOURCE_DIR}/generated")
 if(TARGET gtaiv_lifted)
-  add_executable(gtaiv src/main.cpp src/game_args.cpp src/language.cpp src/paul.cpp src/integrity.cpp src/diagnostics.cpp src/widescreen.cpp src/crt_math.cpp
+  if(ANDROID)
+    # SDLActivity (android/) loads libmain.so and calls its SDL_main.
+    add_library(gtaiv SHARED)
+    set_target_properties(gtaiv PROPERTIES OUTPUT_NAME main)
+    option(GTAIV_CPU_CEILING "Enable timed Android draw suppression for profiling" OFF)
+    if(GTAIV_CPU_CEILING)
+      target_sources(gtaiv PRIVATE android/cpu_ceiling.cpp)
+      set_property(SOURCE src/perf.cpp src/bench.cpp APPEND PROPERTY COMPILE_DEFINITIONS RECOMP_CPU_CEILING)
+      set_property(SOURCE "${X86RECOMP_DIR}/src/runtime/gfx/gpu_device.cpp"
+                          "${X86RECOMP_DIR}/src/runtime/hle/d3d9_draw.cpp"
+                   TARGET_DIRECTORY recomp_gfx APPEND PROPERTY COMPILE_DEFINITIONS RECOMP_CPU_CEILING)
+    endif()
+  else()
+    add_executable(gtaiv)
+  endif()
+  target_sources(gtaiv PRIVATE src/main.cpp src/game_args.cpp src/language.cpp src/paul.cpp src/integrity.cpp src/diagnostics.cpp src/widescreen.cpp src/crt_math.cpp
     src/bench.cpp src/fixes.cpp src/jobs.cpp src/options.cpp src/perf.cpp src/episodes.cpp src/mods.cpp src/threads.cpp src/native.cpp src/pad_icons.cpp
     src/saves.cpp
     src/pad_feedback.cpp
@@ -57,7 +73,11 @@ if(TARGET gtaiv_lifted)
     $<TARGET_OBJECTS:gtaiv_lifted>)
   if(RECOMP_LTO)
     # (The lifted code's -mcpu travels in its bitcode.)
-    target_link_options(gtaiv PRIVATE -flto=thin "LINKER:-cache_path_lto,${CMAKE_BINARY_DIR}/lto-cache")
+    if(APPLE)
+      target_link_options(gtaiv PRIVATE -flto=thin "LINKER:-cache_path_lto,${CMAKE_BINARY_DIR}/lto-cache")
+    else()  # lld (Android, Linux)
+      target_link_options(gtaiv PRIVATE -flto=thin "LINKER:--thinlto-cache-dir=${CMAKE_BINARY_DIR}/lto-cache")
+    endif()
   endif()
   if(RECOMP_PGO STREQUAL "generate")
     target_link_options(gtaiv PRIVATE -fprofile-instr-generate)
